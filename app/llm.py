@@ -30,6 +30,7 @@ def MODEL():
     return os.getenv("LLM_MODEL") or "gemini-2.0-flash"
 
 _svc = _cfg = None
+_auth_failed = False
 def _service():
     global _svc, _cfg
     if _svc: return _svc
@@ -44,6 +45,7 @@ def _service():
     k.add_service(svc); _svc, _cfg = svc, S(temperature=0.0); return _svc
 
 async def ask_text(system, user, retries=1):
+    global _auth_failed
     from semantic_kernel.contents import ChatHistory
     for i in range(retries):
         try:
@@ -51,7 +53,11 @@ async def ask_text(system, user, retries=1):
             res = await asyncio.wait_for(_service().get_chat_message_content(chat_history=h, settings=_cfg), timeout=3.5)
             return str(res).strip()
         except Exception as e:
-            if i == retries - 1:
+            err_msg = str(e)
+            if any(k in err_msg for k in ("UNAUTHENTICATED", "API key not valid", "401", "403")):
+                _auth_failed = True
+                raise
+            if any(k in err_msg for k in ("RESOURCE_EXHAUSTED", "daily limit", "404", "NOT_FOUND")) or i == retries - 1:
                 raise
             await asyncio.sleep(0.5)
 
@@ -62,7 +68,7 @@ async def ask_json(system, user):
 
 async def with_fallback(c, name, llm_fn, rules_fn):
     """LLM first (grounded on retrieved clauses, validated); on any error fall back to rules and say so in the audit log."""
-    if available():
+    if available() and not _auth_failed:
         try: return await llm_fn(c)
         except Exception as e: log(c, name, f"LLM failed ({type(e).__name__}: {str(e)[:80]}); used rule fallback")
     await rules_fn(c)

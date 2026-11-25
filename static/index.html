@@ -1477,7 +1477,7 @@
         <textarea id="req" rows="5" placeholder="e.g. Request MRI lumbar spine for patient P-1001. Diagnosis: chronic low back pain for 8 weeks, failed 6 weeks of physiotherapy. Provider: Dr. Rao, City Ortho (in-network)."></textarea>
 
         <div style="display:flex; gap:14px; align-items:center; margin-top:14px; flex-wrap:wrap;">
-          <button class="btn" onclick="submitCase()">Run Multi-Agent Desk &rarr;</button>
+          <button class="btn" id="submitCaseBtn" onclick="submitCase()">Run Multi-Agent Desk &rarr;</button>
           <span style="font-size:13px; color:var(--t)">Agents will parse, retrieve clauses via RAG, decide, and draft the letter step-by-step.</span>
         </div>
       </div>
@@ -1953,7 +1953,6 @@
     async function submitCase() {
       const r = $('req').value.trim();
       if (!r) return toast('Please enter clinical request text.');
-      
       // Immediately transition to Case view and highlight active agents starting
       go('case');
       $('caseHeaderBadge').className = 'badge RUNNING';
