@@ -1,4 +1,4 @@
-import json, os, sys
+import json, os, sys, asyncio
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -24,6 +24,10 @@ except (ImportError, ValueError):
     import llm
 
 app = FastAPI(title="AuthDesk: Treatment Pre-Authorisation Decision Desk")
+
+@app.on_event("startup")
+async def _warmup_llm():
+    asyncio.create_task(asyncio.to_thread(llm.warmup))
 
 # Robust directory discovery across local and serverless (Vercel) paths
 _candidates = [

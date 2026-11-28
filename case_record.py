@@ -52,6 +52,10 @@ class CaseRecord:
         self.data[field] = value
         return entry
 
+    @property
+    def raw_request(self) -> str:
+        return self.data["raw_request"]
+
     def __getitem__(self, item: str):
         return self.data[item]
 
