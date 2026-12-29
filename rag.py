@@ -4,6 +4,7 @@
 
 Features an offline, deterministic embedding function that requires zero external network downloads or API keys.
 """
+import hashlib
 import os
 import glob
 import re
@@ -20,8 +21,15 @@ except ImportError:
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 CLAUSE_REGEX = re.compile(r"^((?:PLAN|GL)(?:-[A-Z]+)?-\d+\.\d+)\s+(.+)$")
 
+
 def tokenize(text: str) -> List[str]:
-    return re.findall(r"[a-z0-9]+", text.lower())
+    return re.findall(r"[a-z0-9]+", (text or "").lower())
+
+
+def _stable_bucket(token: str, dim: int) -> int:
+    digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
+    return int.from_bytes(digest, "big") % dim
+
 
 if HAS_CHROMADB:
     class LocalDeterministicEmbedding(chromadb.EmbeddingFunction):
@@ -35,8 +43,7 @@ if HAS_CHROMADB:
                 tokens = tokenize(text)
                 vec = [0.0] * self.dim
                 for t in tokens:
-                    idx = abs(hash(t)) % self.dim
-                    vec[idx] += 1.0
+                    vec[_stable_bucket(t, self.dim)] += 1.0
                 norm = math.sqrt(sum(v * v for v in vec)) or 1.0
                 embeddings.append([v / norm for v in vec])
             return embeddings
@@ -82,18 +89,21 @@ class RAGEngine:
                         self.clause_lookup[cid] = text
                         plan_dict[cid] = f"{cid} {text}"
 
-        if plan_dict:
+        if plan_dict and self.plan_coll is not None:
             try:
                 existing = self.plan_coll.get()["ids"]
-                if existing: self.plan_coll.delete(ids=existing)
-            except Exception: pass
+                if existing:
+                    self.plan_coll.delete(ids=existing)
+            except Exception:
+                pass
             self.plan_coll.add(documents=list(plan_dict.values()), ids=list(plan_dict.keys()))
 
         # 2. Index Clinical Guidelines
         guide_files = glob.glob(os.path.join(DATA_DIR, "guidelines", "*.md"))
         guide_dict = {}
         for fpath in guide_files:
-            if not os.path.exists(fpath): continue
+            if not os.path.exists(fpath):
+                continue
             with open(fpath, encoding="utf-8") as f:
                 for line in f:
                     m = CLAUSE_REGEX.match(line.strip())
@@ -102,11 +112,13 @@ class RAGEngine:
                         self.clause_lookup[cid] = text
                         guide_dict[cid] = f"{cid} {text}"
 
-        if guide_dict:
+        if guide_dict and self.guidelines_coll is not None:
             try:
                 existing = self.guidelines_coll.get()["ids"]
-                if existing: self.guidelines_coll.delete(ids=existing)
-            except Exception: pass
+                if existing:
+                    self.guidelines_coll.delete(ids=existing)
+            except Exception:
+                pass
             self.guidelines_coll.add(documents=list(guide_dict.values()), ids=list(guide_dict.keys()))
 
     def retrieve(self, query: str, collection: str, k: int = 4) -> List[Dict[str, Any]]:

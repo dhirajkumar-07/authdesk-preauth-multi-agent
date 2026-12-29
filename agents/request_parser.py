@@ -46,11 +46,18 @@ def _rule_parse(raw_text: str) -> Dict[str, str]:
     pm = re.search(r"Provider:\s*([^.\n]+?)(?=\.\s*Plan:|\s*Plan:|$)", t, re.I)
     provider = pm.group(1).strip() if pm else "Attending Provider"
 
+    # Patient ID extraction
+    ptm = re.search(r"\b(P-?\d+)\b", t, re.I)
+    patient = ptm.group(1) if ptm else ""
+    if patient and not patient.upper().startswith("P-"):
+        patient = f"P-{patient[1:]}"
+
     # Plan extraction
     plm = re.search(r"Plan:\s*([^.\n]+)", t, re.I)
     plan = plm.group(1).strip() if plm else "Gold-500"
 
     return {
+        "patient": patient,
         "treatment": treatment,
         "diagnosis": diagnosis,
         "provider": provider,

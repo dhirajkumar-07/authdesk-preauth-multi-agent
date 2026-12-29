@@ -1,10 +1,24 @@
-import os, sys, asyncio
-subfolder = os.path.join(os.path.dirname(__file__), "authdesk-kit")
-if os.path.exists(subfolder):
-    sys.path.insert(0, subfolder)
-    os.chdir(subfolder)
+"""Command-line runner for AuthDesk pre-authorisation pipeline."""
+import asyncio
+import json
+import sys
 
-import cli
+from app.orchestrator import run_case
+
+
+async def main():
+    if len(sys.argv) > 1:
+        raw = " ".join(sys.argv[1:]).strip()
+    else:
+        print("Enter pre-authorisation request (Ctrl+D / Enter on empty line to finish):")
+        raw = sys.stdin.read().strip()
+    if not raw:
+        print("No request text provided.", file=sys.stderr)
+        sys.exit(1)
+    result = await run_case(raw, persist=False)
+    print(json.dumps(result, indent=2))
+
+
 if __name__ == "__main__":
-    asyncio.run(cli.main())
+    asyncio.run(main())
 

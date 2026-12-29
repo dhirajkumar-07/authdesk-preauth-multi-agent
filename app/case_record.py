@@ -1,24 +1,44 @@
 """Shared Case Record: every agent reads and writes this dict. Includes the audit log and write history."""
-import json, os, uuid, datetime
+import datetime
+import json
+import os
+import tempfile
+import threading
+import uuid
+
 STORE = {}
+_STORE_LOCK = threading.Lock()
 PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "cases.json")
+TMP_PATH = os.path.join(tempfile.gettempdir(), "cases.json")
 
-# Persistent storage: load existing cases from disk on startup
-if os.path.exists(PATH):
+
+def _load_file(path):
+    if not os.path.exists(path):
+        return {}
     try:
-        with open(PATH, "r", encoding="utf-8") as _f:
-            _disk_cases = json.load(_f)
-            if isinstance(_disk_cases, dict):
-                STORE.update(_disk_cases)
-            elif isinstance(_disk_cases, list):
-                for _c in _disk_cases:
-                    if isinstance(_c, dict) and "case_id" in _c:
-                        STORE[_c["case_id"]] = _c
+        with open(path, "r", encoding="utf-8") as f:
+            disk_cases = json.load(f)
+        if isinstance(disk_cases, dict):
+            return disk_cases
+        if isinstance(disk_cases, list):
+            return {c["case_id"]: c for c in disk_cases if isinstance(c, dict) and "case_id" in c}
     except Exception:
-        pass
-now = lambda: datetime.datetime.now().isoformat(timespec="seconds")
+        return {}
+    return {}
 
-def new_case(raw):
+
+# Persistent storage: load existing cases from disk (and serverless /tmp fallback if present)
+STORE.update(_load_file(PATH))
+_tmp_cases = _load_file(TMP_PATH)
+if _tmp_cases:
+    STORE.update(_tmp_cases)
+
+
+def now():
+    return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+def new_case(raw, register=True):
     c = {
         "case_id": uuid.uuid4().hex[:8],
         "created": now(),
@@ -29,37 +49,57 @@ def new_case(raw):
         "necessity_findings": {},
         "decision": None,
         "ai_decision": None,
-        "confidence": 0,
+        "confidence": 0.0,
         "cited_clauses": [],
         "clause_text": {},
         "human_review": {"required": False, "reviewer": None, "verdict": None, "notes": None},
         "letter": "",
         "audit_log": [],
-        "history": []
+        "history": [],
     }
-    STORE[c["case_id"]] = c
+    if register:
+        with _STORE_LOCK:
+            STORE[c["case_id"]] = c
     return c
+
 
 def record_write(c, field, value, written_by):
     c[field] = value
-    if "history" not in c:
-        c["history"] = []
-    c["history"].append({
+    c.setdefault("history", []).append({
         "field": field,
         "value": value,
         "written_by": written_by,
-        "timestamp": now()
+        "timestamp": now(),
     })
+
 
 def log(c, agent, action):
     c["audit_log"].append({"agent": agent, "timestamp": now(), "action": action})
 
-def save():
+
+def _atomic_write_json(target_path, data):
+    target_dir = os.path.dirname(os.path.abspath(target_path))
+    os.makedirs(target_dir, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=target_dir, prefix=".cases_", suffix=".tmp")
     try:
-        json.dump(STORE, open(PATH, "w"), indent=1)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=1)
+        os.replace(tmp_name, target_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def save():
+    with _STORE_LOCK:
+        snapshot = dict(STORE)
+    try:
+        _atomic_write_json(PATH, snapshot)
     except OSError:
         try:
-            tmp_path = os.path.join("/tmp", "cases.json")
-            json.dump(STORE, open(tmp_path, "w"), indent=1)
+            _atomic_write_json(TMP_PATH, snapshot)
         except OSError:
             pass
