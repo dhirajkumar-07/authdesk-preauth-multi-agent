@@ -234,5 +234,101 @@ class TestRootModules(unittest.TestCase):
         self.assertEqual(len(cached["rows"]), len(live["rows"]))
 
 
+class TestEdgeCaseHardening(unittest.TestCase):
+    def test_p2042_blepharoplasty_no_oncology_leak_and_clean_rationale(self):
+        from app.agents import letter_drafter
+        raw = (
+            "Request bilateral upper eyelid blepharoplasty for patient P-2042. "
+            "Diagnosis: severe dermatochalasis causing documented 35% superior visual field obstruction on automated perimetry testing "
+            "and margin reflex distance (MRD) of 1.5 mm. Patient reports difficulty driving and reading due to drooping eyelids. "
+            "Primary-gaze photographs and ophthalmology visual field charts attached. Provider: Dr. Nair, ClearSight Eye Institute (in-network)."
+        )
+        with patch.dict(os.environ, {"FORCE_RULES": "1"}):
+            c = asyncio.run(orchestrator.run_case(raw, persist=False))
+        self.assertEqual(c["necessity_findings"]["status"], "NOT_APPLICABLE")
+        self.assertEqual(c["necessity_findings"]["clauses"], [])
+        self.assertEqual(c["necessity_findings"]["confidence"], 0.5)
+        self.assertNotIn("GL-ONC-6.1", c["cited_clauses"])
+        self.assertEqual(c["decision"], "MORE_INFO")
+        self.assertLessEqual(c["confidence"], 0.85)
+        self.assertIn("PLAN-7.3", c["provider_rationale"])
+        self.assertNotIn("knowledge base", c["provider_rationale"].lower())
+        self.assertNotIn("oncology", c["provider_rationale"].lower())
+
+        # Also verify provisional template letter uses synthesized rationale
+        letter = letter_drafter._template(c)
+        self.assertIn("CLINICAL RATIONALE:", letter)
+        self.assertIn("Specialty clinical criteria for this procedure require physician peer review under PLAN-7.3.", letter)
+        self.assertNotIn("no matching guideline", letter.lower())
+
+    def test_p2041_adalimumab_synthesizes_rationale_and_calibrates_confidence(self):
+        from app.agents import authorisation_manager, letter_drafter
+        raw = (
+            "Request adalimumab (Humira) 40mg bi-weekly biologic therapy for patient P-2041. "
+            "Diagnosis: moderately-to-severely active rheumatoid arthritis (DAS28-CRP score 4.8). "
+            "History: tried and failed 4 months of oral methotrexate (20mg/week) due to inadequate response and elevated liver enzymes. "
+            "Recent CRP and ESR elevated. Note: latent TB screening and Hepatitis B panel have not been completed yet. "
+            "Provider: Dr. Mehta, Metro Rheumatology Clinic (in-network)."
+        )
+        c = case_record.new_case(raw, register=False)
+        c["parsed"] = {"patient": "P-2041", "treatment": "adalimumab (Humira) 40mg bi-weekly biologic therapy", "provider": "Dr. Mehta", "plan": "Gold-500"}
+        c["coverage_findings"] = {
+            "status": "UNCLEAR",
+            "clauses": ["PLAN-3.2", "PLAN-7.1", "PLAN-7.2"],
+            "reason": "The request is for a specialty biologic medication (adalimumab) requiring prior authorisation under PLAN-3.2 and PLAN-7.1; latent TB screening and Hepatitis B panel have not been completed yet under PLAN-7.2.",
+            "confidence": 0.95,
+        }
+        c["necessity_findings"] = {
+            "status": "NOT_APPLICABLE",
+            "clauses": [],
+            "reason": "The provided guideline clauses only cover total knee replacement, chemotherapy, knee arthroscopy, head CT scanning, and physical therapy.",
+            "confidence": 1.0,
+        }
+        c["cited_clauses"] = ["PLAN-3.2", "PLAN-7.1", "PLAN-7.2"]
+        c["decision"] = c["ai_decision"] = "MORE_INFO"
+        conf = authorisation_manager.calibrate_confidence(c, "MORE_INFO", 1.0)
+        self.assertLess(conf, 1.0)
+        self.assertLessEqual(conf, 0.85)
+        rationale = letter_drafter.synthesize_provider_rationale(c)
+        self.assertNotIn("only cover", rationale.lower())
+        self.assertNotIn("total knee replacement", rationale.lower())
+        self.assertNotIn("chemotherapy", rationale.lower())
+        self.assertIn("Specialty clinical criteria for this procedure require physician peer review under PLAN-7.3.", rationale)
+
+    def test_medical_necessity_llm_grounding_rules(self):
+        from app.agents import medical_necessity
+        c = case_record.new_case("Request bilateral upper eyelid blepharoplasty for P-2042.", register=False)
+        # Valid NOT_APPLICABLE with empty clauses must succeed
+        with patch.object(llm, "ask_json", return_value={"status": "NOT_APPLICABLE", "clauses": [], "reason": "No applicable guideline.", "confidence": 0.5}):
+            asyncio.run(medical_necessity._llm(c))
+        self.assertEqual(c["necessity_findings"]["status"], "NOT_APPLICABLE")
+        self.assertEqual(c["necessity_findings"]["clauses"], [])
+
+        # Unknown clause ID must raise AssertionError
+        with patch.object(llm, "ask_json", return_value={"status": "NOT_APPLICABLE", "clauses": ["GL-FAKE-9.9"], "reason": "bad", "confidence": 0.5}):
+            with self.assertRaises(AssertionError):
+                asyncio.run(medical_necessity._llm(c))
+
+        # MET with empty clauses must raise AssertionError
+        with patch.object(llm, "ask_json", return_value={"status": "MET", "clauses": [], "reason": "ungrounded", "confidence": 0.9}):
+            with self.assertRaises(AssertionError):
+                asyncio.run(medical_necessity._llm(c))
+
+    def test_confidence_cap_on_rule_fallback_and_clear_exclusion_allowed(self):
+        from app.agents import authorisation_manager
+        # Fallback forces <= 0.75
+        c_fb = case_record.new_case("test", register=False)
+        c_fb["rule_fallbacks"] = ["Medical Necessity"]
+        c_fb["coverage_findings"] = {"status": "COVERED_PRIOR_AUTH", "clauses": ["PLAN-2.1"], "confidence": 0.95}
+        c_fb["necessity_findings"] = {"status": "MET", "clauses": ["GL-MRI-3.1"], "confidence": 0.95}
+        self.assertLessEqual(authorisation_manager.calibrate_confidence(c_fb, "APPROVE", 0.98), 0.75)
+
+        # Clear PLAN-4.3 exclusion without fallback allows >= 0.95
+        c_ex = case_record.new_case("test", register=False)
+        c_ex["coverage_findings"] = {"status": "EXCLUDED", "clauses": ["PLAN-4.3"], "confidence": 0.97}
+        c_ex["necessity_findings"] = {"status": "NOT_APPLICABLE", "clauses": [], "confidence": 0.8}
+        self.assertGreaterEqual(authorisation_manager.calibrate_confidence(c_ex, "DENY", 0.96), 0.95)
+
+
 if __name__ == "__main__":
     unittest.main()

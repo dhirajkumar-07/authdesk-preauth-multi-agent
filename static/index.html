@@ -2835,13 +2835,46 @@
       toast(`Exported case_dossier_${cid || c.case_id}.json`);
     }
 
+    function synthesizeClientRationale(c) {
+      if (c && c.provider_rationale) return c.provider_rationale;
+      const p = (c && c.parsed) || {};
+      const cov = (c && c.coverage_findings) || {};
+      const nec = (c && c.necessity_findings) || {};
+      const dec = (c && (c.decision || c.ai_decision)) || 'MORE_INFO';
+      const clauses = ((c && c.cited_clauses) || []).join(', ');
+      const treatment = p.treatment || 'the requested procedure';
+      const gapRe = /only cover|provided guideline|provided plan|retrieved|chromadb|knowledge base|no matching guideline|available criteria|not covered by the available|could not match a covered service|rule fallback|llm failed|ungrounded/i;
+      const safe = s => s && !gapRe.test(s) ? String(s).trim().replace(/\.?$/, '.') : '';
+
+      if (dec === 'APPROVE') {
+        const extra = safe(nec.reason);
+        return `Following benefit and clinical utilisation review, ${treatment} is a covered benefit${clauses ? ` under ${clauses}` : ''} and the submitted documentation satisfies applicable clinical criteria.${extra ? ' ' + extra : ''}`;
+      }
+      if (dec === 'DENY') {
+        const extra = cov.status === 'EXCLUDED' ? safe(cov.reason) : safe(nec.reason);
+        const lead = cov.status === 'EXCLUDED'
+          ? `Following benefit review, ${treatment} is not eligible for coverage${clauses ? ` under ${clauses}` : ''}.`
+          : `Following clinical utilisation review, the submitted documentation for ${treatment} does not meet applicable medical necessity criteria${clauses ? ` under ${clauses}` : ''}.`;
+        return `${lead}${extra ? ' ' + extra : ''} This adverse determination is subject to clinical peer review and appeal rights under PLAN-7.3.`;
+      }
+      const parts = [`The pre-authorisation request for ${treatment} requires additional review prior to determination${clauses ? ` (${clauses})` : ''}.`];
+      const covSafe = safe(cov.reason);
+      parts.push(covSafe || 'Additional clinical documentation and benefit verification are needed to complete the assessment under PLAN-7.2.');
+      if (nec.status === 'NOT_APPLICABLE') {
+        parts.push('Specialty clinical criteria for this procedure require physician peer review under PLAN-7.3.');
+      } else {
+        const necSafe = safe(nec.reason);
+        parts.push(necSafe || 'Please submit any supporting clinical notes, diagnostic findings, and prior treatment history required to complete the review.');
+      }
+      return parts.join(' ');
+    }
+
     function generateProvisionalLetter(c) {
       if (!c) return '';
       const p = c.parsed || {};
-      const cov = c.coverage_findings || {};
-      const nec = c.necessity_findings || {};
       const clauses = (c.cited_clauses || []).join(', ') || 'PLAN-7.1';
       const dec = c.decision || c.ai_decision || 'DENY';
+      const rationale = synthesizeClientRationale(c);
       return `================================================================================
 AUTHDESK DETERMINATION NOTICE [PROVISIONAL DRAFT - PENDING CLINICAL REVIEW]
 Case ID: ${c.case_id || 'N/A'} | Date: ${c.created || 'N/A'}
@@ -2854,8 +2887,7 @@ TENTATIVE DETERMINATION: ${dec} (Awaiting Licensed Clinician Sign-Off)
 Applicable Benefit / Clinical Clauses: ${clauses}
 
 CLINICAL RATIONALE:
-${cov.reason || 'Evaluated against benefit agreement.'}
-${nec.reason || 'Evaluated against evidence-based clinical guidelines.'}
+${rationale}
 
 NOTICE: Under Policy PLAN-7.3, this adverse determination is held for physician peer-review.
 The formal determination notice will be locked upon clinical sign-off.

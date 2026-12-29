@@ -253,5 +253,8 @@ async def with_fallback(c, name, llm_fn, rules_fn):
         try:
             return await llm_fn(c)
         except Exception as e:
+            c.setdefault("rule_fallbacks", [])
+            if name not in c["rule_fallbacks"]:
+                c["rule_fallbacks"].append(name)
             log(c, name, f"LLM failed ({type(e).__name__}: {_scrub_secret(e)[:80]}); used rule fallback")
     await rules_fn(c)

@@ -30,6 +30,7 @@ async def run_case(raw, persist=True):
     record_write(c, "ai_decision", c.get("ai_decision"), "Authorisation Manager")
     record_write(c, "confidence", c.get("confidence", 0.0), "Authorisation Manager")
     record_write(c, "cited_clauses", c.get("cited_clauses", []), "Authorisation Manager")
+    c["provider_rationale"] = letter_drafter.synthesize_provider_rationale(c)
 
     if c["decision"] == "APPROVE":
         c["status"] = "COMPLETED"
@@ -63,6 +64,7 @@ async def apply_review(case_id, verdict, reviewer="Clinical Peer Reviewer", note
     record_write(c, "decision", c["decision"], "Clinical Peer Reviewer")
     c["status"] = "COMPLETED"
     record_write(c, "status", "COMPLETED", "Clinical Peer Reviewer")
+    c["provider_rationale"] = letter_drafter.synthesize_provider_rationale(c)
     log(c, "Human Reviewer", f"{verdict} by {reviewer}: final decision {c['decision']}. {notes}".strip())
     await letter_drafter.run(c)
     record_write(c, "letter", c.get("letter", ""), "Letter Drafter")
